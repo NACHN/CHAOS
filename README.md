@@ -41,14 +41,15 @@ $$
 $$
 
 $$
-\mathbf{u}^{n+1}
-=
-\mathcal{P}\!\left(
-\mathbf{u}^{*}
--
-\frac{1}{d}\sum_{\ell=1}^{d}
-H_{2m,\ell}\!\left(\theta_\ell\,H_{2m,\ell}\mathbf{u}^{*}\right)
-\right).
+\mathbf{u}^{n+1}=
+\mathcal{P}
+\left(
+\mathbf{u}^{*}-
+\frac{1}{d}\sum_{\ell=1}^{d}H_{2m,\ell}
+\left(
+\theta_\ell\,H_{2m,\ell}\mathbf{u}^{*}
+\right)
+\right)
 $$
 
 - $m=1$ uses $H_2$ (3-point stencil), giving fourth-order hyper-relaxation while preserving a second-order base scheme.
