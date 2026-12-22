@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "If you use CHAOS or this repository, please cite the manuscript and this software release."
+title: "CHAOS: A Non-Intrusive Curvature-Informed Plug-In Stabilizer for High-Order Under-Resolved PDE Solvers"
+type: software
+authors:
+  - family-names: Dai
+    given-names: Yuntao
+    email: contact@daiyuntao.com
+    affiliation: "Independent Researcher"
+version: "0.1.0"
+date-released: "2026-12-22"
+license: "LicenseRef-MITNC-1.0"
+repository-code: "https://github.com/NACHN/CHAOS"
+url: "https://github.com/NACHN/CHAOS"
+keywords:
+  - computational fluid dynamics
+  - numerical dispersion
+  - high-order central schemes
+  - hyper-relaxation
+  - under-resolved turbulence
+  - Taylor-Green vortex

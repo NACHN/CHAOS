@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Generated run outputs
+runs/
+*.npz
+*.npy
+*.pt
+*.pth
+*.pkl
+*.log
+
+# LaTeX build products (paper/main.pdf is tracked deliberately)
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.fls
+paper/*.fdb_latexmk
+paper/*.out
+paper/*.spl
+paper/*.synctex.gz
+paper/*.toc
+paper/*.lot
+paper/*.lof
+
+# OS
+.DS_Store
+Thumbs.db

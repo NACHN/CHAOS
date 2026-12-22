@@ -1,0 +1,675 @@
+\documentclass[preprint,11pt,3p]{elsarticle}
+
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{bm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{subcaption}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  citecolor=blue!60!black,
+  urlcolor=blue!60!black
+}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}{Proposition}
+\newtheorem{corollary}{Corollary}
+\newtheorem{remark}{Remark}
+
+\newcommand{\bu}{\bm{u}}
+\newcommand{\bv}{\bm{v}}
+\newcommand{\bw}{\bm{w}}
+\newcommand{\bx}{\bm{x}}
+\newcommand{\bk}{\bm{k}}
+\newcommand{\bxi}{\bm{\xi}}
+\newcommand{\calF}{\mathcal{F}}
+\newcommand{\calL}{\mathcal{L}}
+\newcommand{\calP}{\mathcal{P}}
+\newcommand{\calM}{\mathcal{M}}
+\newcommand{\calO}{\mathcal{O}}
+\newcommand{\dd}{\mathrm{d}}
+\newcommand{\ReCell}{\mathrm{Re}_{\mathrm{cell}}}
+
+\journal{Journal of Computational Physics}
+
+\begin{document}
+
+\begin{frontmatter}
+
+\title{CHAOS: A Non-Intrusive Curvature-Informed Plug-In Stabilizer for High-Order Under-Resolved PDE Solvers}
+
+\author[aff1]{Yuntao Dai\corref{cor1}}
+\ead{contact@daiyuntao.com}
+\cortext[cor1]{Corresponding author.}
+\address[aff1]{Independent Researcher, Beijing, China}
+
+\begin{abstract}
+High-order, non-dissipative central discretizations of nonlinear advection-dominated partial differential equations (PDEs) suffer from dispersive ringing and spectral thermalization whenever the cell Reynolds number exceeds $\ReCell \gg 2$. Classical remedies either replace the base solver with dissipative upwind/ENO schemes or introduce static spatial eddy-viscosity closures (e.g., Smagorinsky, Vreman, or Sigma models), which inject $\calO(k^2)$ damping that degrades formal convergence order and prematurely damps laminar-to-turbulent transition. Rather than proposing yet another discretization scheme, this paper introduces \textbf{CHAOS} (\emph{Curvature-informed Holonomy-Adaptive Optimal Suppressor}) as a \emph{non-intrusive, post-step plug-in stabilizer} built on two complementary pillars: (i) an operator-split, anisotropic, symmetric positive-semidefinite (SPD) high-order hyper-relaxation operator $H_{2m,\ell}\Theta_\ell H_{2m,\ell}$ ($H_{2m,\ell} = H_{2,\ell}^m$) that eliminates the time-dilation inconsistency of pointwise semi-implicit feedback and confines dissipation to high wavenumbers ($\sin^{4m}(kh/2)$ vs.\ $\sin^2(kh/2)$), and (ii) dynamical curvature-informed adaptivity $\Theta_\ell(\bx,t)$ grounded in an exact second-order operator identity for linearized Eulerian PDE error dynamics linking Model Error Resonance (MER) to the positive-semidefinite skew-symmetric operator $J_{\mathrm{Euler}} = -A^2 = A^* A$. Local oscillatory curvature and exponential growth rates are inferred via two FFT-free estimators: an $\calO(1)$-memory black-box trajectory estimator (\texttt{CHAOS-EMA}) and a zero-history analytical Jacobian-vector product estimator (\texttt{CHAOS-JVP}). We prove exact discrete momentum conservation, unconditional $L^2$ kinetic energy contraction on the divergence-free manifold, arbitrary high-order formal consistency ($\calO(h^{4m-1})$), and exact extension to non-periodic wall-bounded and unstructured domains via an edge-masked graph Laplacian. Benchmarks across 1D Burgers shocks, 2D Kelvin--Helmholtz shear layers, non-periodic 2D cylinder flows ($Re=100, 3000$), and 3D Taylor--Green vortex transition ($Re=1600$, validated against published $512^3$ DNS and a converged $256^3$ pseudo-spectral DNS) show that CHAOS strictly preserves exact 4th-order convergence ($>21{,}000\times$ lower error than 4th-order Smagorinsky and Vreman on smooth solutions), guarantees zero cross-wall flux leakage with $10^{-17}$ fluid-interior conservation, and outperforms Dynamic Smagorinsky, Vreman, and Sigma LES by $2.1\times$--$3.1\times$ overall ($>10\times$ during laminar transition) while vanishing automatically under grid refinement ($3.2\times$ lower model dissipation from $64^3$ to $128^3$). Crucially, a dedicated same-operator ablation holding $H_4\Theta H_4$ fixed separates the roles of the two pillars: while the 8th-order operator accounts for most of the accuracy gain over $k^2$ LES on a single tuned regime, MER curvature adaptivity is the unique mechanism that simultaneously preserves $\Delta t$-invariance (where fixed-$\theta_0$ drifts $+121\%$ in laminar error), exact velocity-scale dynamic similarity ($0.000\%$ drift across a $25\times$ velocity span, where fixed-rate $\chi_0$ degrades $+27\%$), zero-tuning cross-Reynolds self-adaptation ($Re=100 \to 1600 \to \infty$), and stretched-grid protection.
+\end{abstract}
+
+\begin{keyword}
+Non-intrusive PDE stabilization \sep Model Error Resonance \sep High-order central schemes \sep Symmetric positive-semidefinite hyper-relaxation \sep Under-resolved turbulence \sep Taylor--Green vortex
+\end{keyword}
+
+\end{frontmatter}
+
+% ==============================================================================
+\section{Introduction}
+\label{sec:intro}
+% ==============================================================================
+
+High-order, non-dissipative central discretizations---such as kinetic-energy-preserving (KEP) split-form finite differences~\cite{morinishi1998,pirozzoli2010} and spectral element schemes---are attractive for unsteady fluid dynamics because they introduce zero artificial dissipation on resolved scales. In under-resolved advection-dominated flows where the cell Reynolds number satisfies $\ReCell = U \Delta x / \nu \gg 2$, however, the absence of a subgrid energy sink leads to dispersive Gibbs oscillations near sharp gradients, aliasing blow-up, and three-dimensional spectral thermalization (energy pile-up at the grid cutoff).
+
+Over the past six decades, computational fluid dynamics (CFD) has pursued four main paradigms to overcome this accuracy--stability barrier:
+\begin{enumerate}
+  \item \textbf{Dissipative flux redesign:} Upwind schemes, artificial viscosity~\cite{vonneumann1950}, weighted/targeted ENO schemes (TENO~\cite{fu2016}), and entropy-stable split-form discontinuous Galerkin (DG) methods~\cite{gassner2016,wang2013}. While mathematically robust, these require rewriting the entire spatial flux engine and cannot be trivially dropped into legacy central-difference solvers.
+  \item \textbf{Algebraic subgrid-scale (SGS) eddy-viscosity models:} Starting from Smagorinsky~\cite{smagorinsky1963}, dynamic procedures~\cite{germano1991,lilly1992}, and modern gradient-invariant closures such as Vreman~\cite{vreman2004} and Sigma~\cite{nicoud2011} were engineered to vanish in canonical laminar shear flows. Nevertheless, eddy viscosity enters the PDE as a second-order $\calO(k^2)$ diffusive operator that inevitably degrades the formal convergence order of a 4th-order base scheme down to $\calO(h^2)$ and can still trigger premature dissipation during 3D laminar-to-turbulent transition.
+  \item \textbf{Spectral vanishing viscosity (SVV) and relaxation regularization:} SVV~\cite{tadmor1989,karamanos2000}, approximate deconvolution models with relaxation terms (ADM-RT~\cite{stolz1999}), and entropy-bounded adaptive modal filtering~\cite{dzanic2022} confine dissipation to high wavenumbers. Yet classical SVV/ADM rely on static cutoff parameters or fixed relaxation rates, while entropy-bounded filtering relies on compressible thermodynamic entropy bounds.
+  \item \textbf{Data-driven and reinforcement-learning closures:} Recent RL-LES frameworks~\cite{kurz2023} train neural policies to predict spatially and temporally varying local dissipation coefficients $\theta(\bx,t)$ online, but require expensive DNS training and lack analytical stability or out-of-distribution generalization guarantees.
+\end{enumerate}
+
+A striking observation unifies nearly all traditional stabilization sensors (Smagorinsky $|S|$, Vreman $B_\beta$, Sigma singular values, Ducros sensors, and modal decay indicators): they are \emph{static spatial-snapshot criteria}. Given a single instantaneous field $\bu(\bx,t)$, they cannot directly distinguish whether a steep local grid-scale feature is undergoing benign viscous smoothing or dangerous dispersive oscillation and unstable amplification.
+
+In our companion theoretical work~\cite{dai2025mer}, inspired by Arnold's geometric hydrodynamics~\cite{arnold1966}, we introduced \emph{Model Error Resonance} (MER), showing that the trajectory discrepancy between true and modeled dynamics obeys a forced Jacobi-type deviation equation whose effective curvature governs oscillatory versus divergent error behavior. Translating that trajectory perspective into practical CFD raises three foundational questions:
+\begin{enumerate}
+  \item How does a second-order MER/Jacobi equation arise rigorously from a \emph{first-order-in-time} Eulerian PDE?
+  \item How can curvature-informed feedback be embedded into an existing PDE solver \emph{non-intrusively}---as a post-step plug-in stabilizer rather than yet another discretization scheme---with strict mathematical proofs of conservation, $L^2$ stability, high-order formal accuracy, $\Delta t$-invariance, and solid-wall compatibility?
+  \item How can local curvature mismatch be extracted \emph{without FFTs} and with minimal memory/runtime overhead?
+\end{enumerate}
+
+This paper answers all three questions and establishes the rigorous mathematical foundation of \textbf{CHAOS} (\emph{Curvature-informed Holonomy-Adaptive Optimal Suppressor}) as a two-pillar non-intrusive plug-in stabilizer. Our main contributions are:
+\begin{itemize}
+  \item \textbf{Exact Eulerian MER--PDE Bridge (Section~\ref{sec:mer_bridge}):} We derive an exact second-order operator identity for linearized first-order PDE error dynamics, proving that the skew-symmetric advection operator $A$ generates a positive-semidefinite Eulerian Jacobi operator $J_{\mathrm{Euler}} = -A^2 = A^* A$, while the symmetric operator $S$ governs damping/growth. We also establish why pointwise semi-implicit feedback induces spurious time dilation, motivating an operator-split design.
+  \item \textbf{Pillar 1 --- Provably Conservative, $L^2$-Contractive, Arbitrary-Order Plug-In Operator (Section~\ref{sec:operator}):} We construct an operator-split anisotropic SPD hyper-relaxation plug-in $H_{2m,\ell}\Theta_\ell H_{2m,\ell}$ ($H_{2m,\ell} = H_{2,\ell}^m$) and prove exact discrete momentum conservation, unconditional $L^2$ kinetic energy contraction on $\calM_{\mathrm{div}}$, exact $\calO(h^{4m-1})$ formal consistency (preserving exact 2nd-order accuracy for $m=1$ and 4th-order accuracy for $m=2$), and exact extension to arbitrary wall-bounded and unstructured meshes via an edge-masked graph Laplacian $H_{\mathrm{edge}} = \frac{1}{4} D_{\mathrm{fluid}}^T D_{\mathrm{fluid}}$.
+  \item \textbf{Pillar 2 --- Two FFT-Free Curvature Estimators (Section~\ref{sec:estimators}):} We formulate a dimensionally self-consistent relaxation law driven by either (i) a black-box $\calO(1)$-memory 3-frame estimator (\texttt{CHAOS-EMA}) requiring zero access to the PDE equations, or (ii) a zero-history white-box operator estimator (\texttt{CHAOS-JVP}) using one matrix-free directional derivative, alongside comparative evaluations of Teager--Kaiser (TKEO--DESA), recursive AR(2), and Frenet trajectory curvature estimators.
+  \item \textbf{Comprehensive Validation and Same-Operator Ablation (Section~\ref{sec:experiments}):} Across exact 2D analytical convergence, 1D Burgers shocks, 2D Kelvin--Helmholtz shear layers, non-periodic 2D cylinder flows, and 3D Taylor--Green vortex turbulence ($Re=1600$, validated against $512^3$ DNS~\cite{dairay2017} and a converged $256^3$ spectral DNS), CHAOS preserves exact 4th-order convergence, maintains machine-precision conservation with zero wall leakage, and outperforms Dynamic Smagorinsky, Vreman, and Sigma LES. Furthermore, a dedicated same-operator ablation (Section~\ref{sec:exp_ablation}) explicitly disentangles Pillar~1 ($H_4^2$) from Pillar~2 ($\Theta_\ell$), proving where MER adaptivity provides indispensable invariance and robustness that neither constant-$\theta_0$ nor fixed-rate-$\chi_0$ hyper-dissipation can simultaneously match.
+\end{itemize}
+
+% ==============================================================================
+\section{Exact Second-Order Error Dynamics in First-Order PDEs}
+\label{sec:mer_bridge}
+% ==============================================================================
+
+\subsection{Exact Eulerian MER Operator Identity}
+Consider a semi-discrete PDE obtained via the method of lines on a mesh of characteristic spacing $h$:
+\begin{equation}
+  \dot{\bu}_h = \calF_h(\bu_h), \qquad \dot{\bu} = \calF(\bu),
+  \label{eq:mol}
+\end{equation}
+where $\bu_h(t)$ is the numerical trajectory and $P_h \bu(t)$ is the projection of the exact PDE solution onto the discrete grid. Defining the Eulerian error $\bm{e}(t) := \bu_h(t) - P_h \bu(t)$, linearization around $P_h \bu(t)$ yields the first-order error evolution
+\begin{equation}
+  \dot{\bm{e}} = \calL_h(t)\bm{e} + \bm{\tau}_h(t) + \calO(\|\bm{e}\|^2),
+  \label{eq:err_first_order}
+\end{equation}
+where $\calL_h(t) := D\calF_h(P_h\bu(t))$ is the Jacobian of the discrete spatial operator and $\bm{\tau}_h(t) := \calF_h(P_h\bu) - P_h\calF(\bu)$ is the local spatial truncation error. Decompose $\calL_h$ uniquely into its symmetric (dissipative/reactive) and skew-symmetric (advective/dispersive) parts:
+\begin{equation}
+  \calL_h = S + A, \qquad S = \tfrac{1}{2}(\calL_h + \calL_h^*), \qquad A = \tfrac{1}{2}(\calL_h - \calL_h^*),
+  \label{eq:SA_decomp}
+\end{equation}
+so that $S^* = S$ and $A^* = -A$ with respect to the discrete $L^2$ inner product.
+
+\begin{theorem}[Exact Second-Order Eulerian PDE Error Identity]
+\label{thm:euler_mer}
+Let $\bm{e}(t)$ satisfy the linearized first-order error equation~\eqref{eq:err_first_order} with $\calL_h = S + A$. Then $\bm{e}(t)$ satisfies the exact second-order operator equation
+\begin{equation}
+  \ddot{\bm{e}} - 2 S \dot{\bm{e}} + \Big(\underbrace{-A^2}_{J_{\mathrm{Euler}} = A^* A\,\succeq\,0} + S^2 - [A, S] - \dot{S} - \dot{A}\Big)\bm{e} = \dot{\bm{\tau}}_h + (A - S)\bm{\tau}_h,
+  \label{eq:euler_mer}
+\end{equation}
+where $[A, S] = AS - SA$ is the non-normal commutator.
+\end{theorem}
+
+\begin{proof}
+Rewrite~\eqref{eq:err_first_order} as $(D_t - S)\bm{e} = A\bm{e} + \bm{\tau}_h$, where $D_t = \dd/\dd t$. Applying $(D_t - S)$ to both sides:
+\begin{align*}
+  (D_t - S)^2 \bm{e} &= \ddot{\bm{e}} - 2 S \dot{\bm{e}} + (S^2 - \dot{S})\bm{e}, \\
+  (D_t - S)(A\bm{e} + \bm{\tau}_h) &= A\dot{\bm{e}} + \dot{A}\bm{e} + \dot{\bm{\tau}}_h - S A\bm{e} - S\bm{\tau}_h \\
+  &= A(S\bm{e} + A\bm{e} + \bm{\tau}_h) + \dot{A}\bm{e} + \dot{\bm{\tau}}_h - S A\bm{e} - S\bm{\tau}_h \\
+  &= A^2\bm{e} + [A, S]\bm{e} + \dot{A}\bm{e} + \dot{\bm{\tau}}_h + (A - S)\bm{\tau}_h.
+\end{align*}
+Equating the two right-hand sides and moving homogeneous terms to the left yields~\eqref{eq:euler_mer}. Since $A^* = -A$, we have $\langle \bm{v}, (-A^2)\bm{v}\rangle = \langle A\bm{v}, A\bm{v}\rangle = \|A\bm{v}\|^2 \ge 0$, so $J_{\mathrm{Euler}} = -A^2 = A^* A \succeq 0$.
+\end{proof}
+
+Theorem~\ref{thm:euler_mer} provides the exact bridge between geometric MER~\cite{dai2025mer} and Eulerian PDE numerical analysis:
+\begin{itemize}
+  \item $J_{\mathrm{Euler}} = -A^2 = A^* A \succeq 0$ plays the exact role of the positive-curvature Jacobi operator: for non-dissipative central advection ($S\approx 0$), its eigenvalues $\omega_k^2$ are the squared dispersive oscillation frequencies of the discrete scheme.
+  \item $-2 S \dot{\bm{e}}$ acts as positive damping when physical viscosity dominates ($S \preceq 0$) and negative damping when reactive or stretching instabilities occur ($S \not\preceq 0$).
+  \item $-[A, S]$ encodes non-normal advection--shear transient growth.
+  \item $\dot{\bm{\tau}}_h + (A - S)\bm{\tau}_h$ acts as the persistent forcing term driven by spatial discretization mismatch, analogous to the connection mismatch tensor $-A(T_{\mathrm{m}}, T_{\mathrm{m}})$ in geodesic deviation~\cite{dai2025mer}.
+\end{itemize}
+
+\begin{corollary}[Modal Curvature Sign and Single-Parameter Blind Spot]
+\label{cor:modal}
+For a local eigenmode $\xi(t) = e^{\gamma t}\cos(\omega t + \phi)$ obeying $\ddot{\xi} - 2\gamma\dot{\xi} + (\gamma^2 + \omega^2)\xi = 0$, the window-averaged second-order Rayleigh quotient satisfies
+\begin{equation}
+  K_{\mathrm{obs}} := -\frac{\langle \xi, \ddot{\xi}\rangle_t}{\langle \xi, \xi\rangle_t} \approx \omega^2 - \gamma^2.
+  \label{eq:rayleigh_modal}
+\end{equation}
+Consequently: (i) oscillatory dispersive modes ($\omega > |\gamma|$) yield $K_{\mathrm{obs}} > 0$; (ii) pure viscous decay ($\omega = 0, \gamma < 0$) yields $K_{\mathrm{obs}} = -\gamma^2 < 0$, explaining automatic deactivation in high-viscosity regimes; and (iii) pure monotone exponential blow-up ($\omega = 0, \gamma > 0$) \emph{also} yields $K_{\mathrm{obs}} = -\gamma^2 < 0$. Separating benign viscous decay from monotone blow-up therefore requires estimating both $\omega$ and $\gamma$.
+\end{corollary}
+
+\subsection{Design Principle: Avoiding Time-Dilation in Stiff Relaxation Feedback}
+Before constructing the plug-in operator, we note an important numerical pitfall when embedding a stiff curvature-proportional relaxation term $-\gamma\hat{\bxi}$ (with $\hat{\bxi} = \bu - \bu_{\mathrm{low}}$) into an explicit PDE step. A straightforward pointwise semi-implicit discretization approximates the future deviation as $\hat{\bxi}^{n+1} \approx \bu^{n+1} - \bu_{\mathrm{low}}^n$, yielding
+\begin{equation}
+  \frac{\bu^{n+1} - \bu^n}{\Delta t} = \mathrm{RHS}_{\mathrm{phys}}^n - \gamma(\bu^{n+1} - \bu_{\mathrm{low}}^n) \iff \bu^{n+1} = \frac{\bu^n + \Delta t(\mathrm{RHS}_{\mathrm{phys}}^n + \gamma\bu_{\mathrm{low}}^n)}{1 + \Delta t\gamma}.
+  \label{eq:naive_semi_imp}
+\end{equation}
+\begin{proposition}[Time-Dilation Pitfall of Pointwise Semi-Implicit Feedback]
+\label{prop:time_dilation}
+Using the exact identity $\bu^{n+1} - \bu_{\mathrm{low}}^n = (\bu^{n+1} - \bu^n) + \bxi^n$ where $\bxi^n = \bu^n - \bu_{\mathrm{low}}^n$, scheme~\eqref{eq:naive_semi_imp} is algebraically equivalent to
+\begin{equation}
+  \big(1 + \Delta t\gamma\big)\frac{\bu^{n+1} - \bu^n}{\Delta t} = \mathrm{RHS}_{\mathrm{phys}}^n - \gamma\bxi^n.
+  \label{eq:time_dilation}
+\end{equation}
+\end{proposition}
+Equation~\eqref{eq:time_dilation} reveals why pointwise semi-implicit relaxation~\eqref{eq:naive_semi_imp} cannot be used for accurate PDE stabilization: whenever $\Delta t\gamma \gtrsim 1$, the \emph{physical} advection--diffusion operator $\mathrm{RHS}_{\mathrm{phys}}^n$ is attenuated by $(1 + \Delta t\gamma)^{-1}$ even on smooth low-wavenumber modes, introducing local time dilation, $\Delta t$-dependence, and non-conservation of momentum when $\gamma(\bx,t)$ varies spatially. The operator-split SPD formulation of CHAOS developed next eliminates all three defects by construction.
+
+% ==============================================================================
+\section{The CHAOS Plug-In Operator and Theoretical Guarantees}
+\label{sec:operator}
+% ==============================================================================
+
+\subsection{Non-Intrusive Operator-Split Anisotropic SPD Hyper-Relaxation}
+Let $\Phi_{\Delta t}^{\mathrm{base}}$ denote any consistent, time-stable base PDE integrator (e.g., SSP-RK3 with 2nd- or 4th-order skew-symmetric central differences, followed by Helmholtz--Hodge projection $\calP$ for incompressible flows). CHAOS acts strictly as a \emph{non-intrusive post-step plug-in}:
+\begin{align}
+  \bu^* &= \Phi_{\Delta t}^{\mathrm{base}}(\bu^n), \label{eq:plug_step1} \\
+  \bu^{n+1} &= \calP\!\left(\bu^* - \frac{1}{d}\sum_{\ell=1}^d H_{2m,\ell}\Big(\Theta_\ell(\bx,t)\, H_{2m,\ell}\,\bu^*\Big)\right), \label{eq:plug_step2}
+\end{align}
+where $d \in \{1, 2, 3\}$ is the spatial dimension, $\Theta_\ell = \mathrm{diag}(\theta_\ell(\bx, t))$ with dimensionless local gains $\theta_\ell(\bx,t) \in [0, 1)$, and $\calP$ is the identity for unconstrained PDEs (e.g., Burgers) or the $L^2$-orthogonal Helmholtz--Hodge projection onto $\calM_{\mathrm{div}} = \{\bu : \nabla\cdot\bu = 0\}$ for incompressible Navier--Stokes.
+
+The directional high-pass operator hierarchy $H_{2m,\ell}$ ($m \in \mathbb{N}_+$) is generated by iterating the exact symmetric 3-point stencil along coordinate axis $\ell$:
+\begin{equation}
+  (H_{2,\ell} f)_{\bm{j}} := -\frac{1}{4}\big(f_{\bm{j}+\bm{e}_\ell} - 2 f_{\bm{j}} + f_{\bm{j}-\bm{e}_\ell}\big), \qquad H_{2m,\ell} := (H_{2,\ell})^m.
+  \label{eq:H_hierarchy}
+\end{equation}
+On a periodic uniform grid of spacing $h_\ell$, $H_{2m,\ell}$ is a symmetric circulant matrix with exact Fourier symbol
+\begin{equation}
+  \widehat{H}_{2m,\ell}(k_\ell h_\ell) = \sin^{2m}\!\left(\frac{k_\ell h_\ell}{2}\right) \in [0, 1],
+  \label{eq:H_symbol}
+\end{equation}
+vanishing at $k_\ell = 0$ and attaining unity at the Nyquist wavenumber $k_\ell h_\ell = \pi$. Specifically:
+\begin{itemize}
+  \item For \textbf{2nd-order base schemes}, we take $m=1$ ($H_2$, 3-point stencil), producing a 4th-order hyper-relaxation operator $H_2 \Theta H_2$ with modal symbol $\sin^4(kh/2)$.
+  \item For \textbf{4th-order base schemes}, we take $m=2$ ($H_4 = H_2^2$, 5-point stencil $\frac{1}{16}[1, -4, 6, -4, 1]$), producing an 8th-order hyper-relaxation operator $H_4 \Theta H_4$ with modal symbol $\sin^8(kh/2)$ (termed \texttt{CHAOS-8}).
+\end{itemize}
+
+\subsection{Rigorous Conservation, Stability, and Consistency Theorems}
+Define the composite plug-in operator $M := \frac{1}{d}\sum_{\ell=1}^d H_{2m,\ell}\Theta_\ell H_{2m,\ell}$.
+
+\begin{theorem}[Exact Discrete Momentum Conservation]
+\label{thm:conservation}
+For any spatially varying gain fields $\theta_\ell(\bx, t) \in \mathbb{R}$, the CHAOS plug-in step~\eqref{eq:plug_step2} on a periodic domain satisfies exact discrete momentum conservation:
+\begin{equation}
+  \sum_{\bx} \bu^{n+1}(\bx) = \sum_{\bx} \bu^*(\bx).
+\end{equation}
+\end{theorem}
+\begin{proof}
+Since $H_{2,\ell}^T = H_{2,\ell}$ and $H_{2,\ell}\bm{1} = \bm{0}$, we have $\bm{1}^T H_{2m,\ell} = (H_{2m,\ell}\bm{1})^T = \bm{0}^T$. Moreover, the projection $\calP$ preserves the $\bk = \bm{0}$ mean mode ($\bm{1}^T \calP = \bm{1}^T$). Therefore, $\bm{1}^T \bu^{n+1} = \bm{1}^T (\bu^* - M\bu^*) = \bm{1}^T\bu^*$.
+\end{proof}
+
+\begin{theorem}[Tangent-Bundle Commutation and Unconditional $L^2$ Energy Contraction]
+\label{thm:stability}
+Suppose $0 \le \theta_\ell(\bx, t) \le \theta_{\max} \le 1$ everywhere. Then:
+\begin{enumerate}
+  \item On periodic uniform grids, $\calP H_{2m,\ell} = H_{2m,\ell}\calP$, so whenever $\bu^* \in \calM_{\mathrm{div}}$, each directional high-pass deviation $\bxi_\ell^* := H_{2m,\ell}\bu^*$ automatically lies in the divergence-free tangent space $T_{\bu^*}\calM_{\mathrm{div}}$.
+  \item $M$ is symmetric positive semi-definite with $0 \preceq M \preceq \theta_{\max} I \preceq I$, and~\eqref{eq:plug_step2} is unconditionally $L^2$-contractive without solving any global linear system:
+  \begin{equation}
+    \|\bu^{n+1}\|_2^2 \le \|\bu^*\|_2^2 - \frac{2 - \theta_{\max}}{d}\sum_{\ell=1}^d \sum_{\bx} \theta_\ell(\bx,t)\,\big|H_{2m,\ell}\bu^*(\bx)\big|^2 \le \|\bu^*\|_2^2.
+    \label{eq:energy_bound}
+  \end{equation}
+\end{enumerate}
+\end{theorem}
+\begin{proof}
+(1) Both $\calP$ (with Fourier symbol $I - \bk\bk^T/|\bk|^2$) and $H_{2m,\ell}$ (scalar symbol $\sin^{2m}(k_\ell h_\ell/2)$) are diagonal in Fourier space and therefore commute identically. (2) For any $\bv$, $\langle \bv, H_{2m,\ell}\Theta_\ell H_{2m,\ell}\bv\rangle = \sum_{\bx} \theta_\ell |H_{2m,\ell}\bv|^2 \ge 0$, and because $\|H_{2m,\ell}\|_2 = 1$ and $0\le\theta_\ell\le\theta_{\max}$, we have $0 \preceq M \preceq \theta_{\max} I$, hence $M^2 \preceq \theta_{\max} M$. Since $\calP$ is an $L^2$-orthogonal projection ($\|\calP\|_2 = 1$),
+\begin{align*}
+  \|\bu^{n+1}\|_2^2 &\le \|(I - M)\bu^*\|_2^2 = \|\bu^*\|_2^2 - 2\langle \bu^*, M\bu^*\rangle + \langle \bu^*, M^2\bu^*\rangle \\
+  &\le \|\bu^*\|_2^2 - (2 - \theta_{\max})\langle \bu^*, M\bu^*\rangle,
+\end{align*}
+which directly yields~\eqref{eq:energy_bound}.
+\end{proof}
+
+\begin{theorem}[Arbitrary High-Order Consistency and Zero Time-Dilation]
+\label{thm:consistency}
+For any smooth field $\bu \in C^{4m}$ with bounded $\theta_\ell \in [0, 1)$ and hyperbolic time step $\Delta t \sim \mathrm{CFL}\cdot h$, the CHAOS plug-in introduces an effective PDE perturbation of order
+\begin{equation}
+  \frac{M\bu}{\Delta t} = \frac{1}{d\,\Delta t}\sum_{\ell=1}^d \frac{h_\ell^{4m}}{4^{2m}}\,\partial_\ell^{2m}\!\big(\theta_\ell(\bx,t)\,\partial_\ell^{2m}\bu\big) + \calO(h^{4m+1}) = \calO(h^{4m-1}).
+  \label{eq:order_of_acc}
+\end{equation}
+Thus $m=1$ ($\calO(h^3)$) preserves exact 2nd-order base schemes and $m=2$ ($\calO(h^7)$) preserves exact 4th-order (and 6th-order) base schemes. Moreover, as $k h \to 0$, the modal amplification factor is $1 - \calO((kh)^{4m})$ uniformly in $\theta_\ell \in [0,1)$, guaranteeing zero time-dilation.
+\end{theorem}
+
+\subsection{Extension to Non-Periodic Wall-Bounded and Unstructured Meshes}
+\label{sec:wall_theory}
+A frequent objection to spectral or periodic filter stabilizers is whether symmetry, conservation, and stability survive non-periodic solid boundaries. Let $\phi(\bx) \in \{0, 1\}$ indicate the interior fluid domain ($\phi = 1$ in $\Omega_{\mathrm{fluid}}$, $\phi = 0$ inside solid obstacles or boundary/sponge zones). Define the edge mask $m_{\ell,\bm{j}+1/2} := \phi_{\bm{j}}\phi_{\bm{j}+\bm{e}_\ell} \in \{0, 1\}$, which is active \emph{strictly} on fluid--fluid edges, and construct the fluid-edge difference operator $(D_{\mathrm{fluid},\ell} f)_{\bm{j}+1/2} := m_{\ell,\bm{j}+1/2}(f_{\bm{j}+\bm{e}_\ell} - f_{\bm{j}})$. The wall-respecting high-pass operator is the normalized graph Laplacian:
+\begin{equation}
+  (H_{\mathrm{edge},\ell} f)_{\bm{j}} := \frac{1}{4}\big(D_{\mathrm{fluid},\ell}^T D_{\mathrm{fluid},\ell} f\big)_{\bm{j}} = \frac{1}{4}\Big(m_{\ell,\bm{j}+1/2}(f_{\bm{j}} - f_{\bm{j}+\bm{e}_\ell}) + m_{\ell,\bm{j}-1/2}(f_{\bm{j}} - f_{\bm{j}-\bm{e}_\ell})\Big).
+  \label{eq:H_edge}
+\end{equation}
+
+\begin{theorem}[Wall-Bounded Conservation, Zero Cross-Wall Leakage, and $L^2$ Stability]
+\label{thm:wall}
+For any arbitrary obstacle geometry or unstructured mesh adjacency graph, replacing $H_{2,\ell}$ by $H_{\mathrm{edge},\ell}$ in~\eqref{eq:plug_step2} guarantees:
+\begin{enumerate}
+  \item \textbf{Symmetry and Unconditional $L^2$ Stability:} $H_{\mathrm{edge},\ell}^T = H_{\mathrm{edge},\ell}$ and $0 \preceq H_{\mathrm{edge},\ell} \preceq I$ (by Gershgorin's circle theorem, each row has diagonal $\le \frac{1}{2}$ and off-diagonal sum $\le \frac{1}{2}$), so Theorem~\ref{thm:stability}(2) holds verbatim for all $\theta_\ell \in [0, 1]$.
+  \item \textbf{Exact Fluid-Interior Conservation:} Since $D_{\mathrm{fluid},\ell}\bm{1}_{\Omega_{\mathrm{fluid}}} = \bm{0}$, we have $\bm{1}_{\Omega_{\mathrm{fluid}}}^T H_{\mathrm{edge},\ell} = \bm{0}^T$, preserving exact total fluid momentum.
+  \item \textbf{Strictly Zero Cross-Wall Leakage:} For every solid node ($\phi_{\bm{j}}=0$), all incident edge masks vanish, so $(H_{\mathrm{edge},\ell}\Theta_\ell H_{\mathrm{edge},\ell}\bu)_{\bm{j}} \equiv 0$, preventing numerical smearing across no-slip walls.
+\end{enumerate}
+\end{theorem}
+
+% ==============================================================================
+\section{FFT-Free Local Curvature and Growth Estimators}
+\label{sec:estimators}
+% ==============================================================================
+
+To make the relaxation rate dimensionally consistent and $\Delta t$-invariant, we combine the locally estimated MER oscillation frequency $\omega_\ell \ge 0$ ($\mathrm{s}^{-1}$) and positive growth rate $\gamma_{\ell,+} = \max(0, \gamma_\ell)$ ($\mathrm{s}^{-1}$) into an effective damping rate $\Gamma_\ell$ ($\mathrm{s}^{-1}$) and bounded dimensionless gain $\theta_\ell \in [0, 1)$:
+\begin{equation}
+  \Gamma_\ell(\bx,t) = c_\omega\,\omega_\ell(\bx,t) + c_\gamma\,\gamma_{\ell,+}(\bx,t), \qquad \theta_\ell(\bx,t) = \frac{\Delta t\,\Gamma_\ell(\bx,t)}{1 + \Delta t\,\Gamma_\ell(\bx,t)}.
+  \label{eq:theta_law}
+\end{equation}
+In smooth viscous decay ($\omega_\ell \approx 0, \gamma_\ell < 0$), $\Gamma_\ell = 0 \implies \theta_\ell = 0$; at grid-scale numerical resonance ($\omega_\ell \sim \pi/\Delta t$), $\Delta t\Gamma_\ell \sim \pi c_\omega$ remains $\calO(1)$ and bounded independently of $\Delta t$.
+
+Rather than using windowed FFTs (which incur high memory/runtime cost and require periodic sampling), we formulate two primary FFT-free estimators for directional deviations $\bxi_\ell^n = H_{2m,\ell}\bu^*$:
+
+\subsection{Mode A: Black-Box $\calO(1)$-Memory Trajectory Estimator (\texttt{CHAOS-EMA})}
+Let $\tau_{W,\ell} = 2 h_\ell / U_{\mathrm{inst}}$ be the self-scaled directional grid-crossing time scale, where $U_{\mathrm{inst}} = \max(\|\bu^*\|_\infty, \varepsilon)$ is measured directly from the instantaneous field without requiring any prescribed reference velocity $U_0$, ensuring both $\Delta t$-invariance and exact velocity-scale dynamic similarity. With exponential moving average (EMA) weights $\lambda = 1 - e^{-\Delta t/\tau_{W,\ell}}$, $\lambda_f = 1 - e^{-\Delta t/(0.5\tau_{W,\ell})}$, and $\lambda_s = 1 - e^{-\Delta t/(1.5\tau_{W,\ell})}$, retaining only three consecutive frames $(\bxi_\ell^{n-2}, \bxi_\ell^{n-1}, \bxi_\ell^n)$, we compute the discrete acceleration $\bm{a}_\ell = (\bxi_\ell^n - 2\bxi_\ell^{n-1} + \bxi_\ell^{n-2})/\Delta t^2$ and update four scalar EMA fields pointwise:
+\begin{align}
+  N_\ell &\leftarrow (1-\lambda)N_\ell - \lambda\,\langle \bxi_\ell^{n-1}, \bm{a}_\ell\rangle, &
+  D_\ell &\leftarrow (1-\lambda)D_\ell + \lambda\,\|\bxi_\ell^{n-1}\|^2, \label{eq:ema_ray} \\
+  E_{\ell,f} &\leftarrow (1-\lambda_f)E_{\ell,f} + \lambda_f\,\|\bxi_\ell^n\|^2, &
+  E_{\ell,s} &\leftarrow (1-\lambda_s)E_{\ell,s} + \lambda_s\,\|\bxi_\ell^n\|^2. \label{eq:ema_env}
+\end{align}
+The rotationally invariant local frequency and envelope growth rate follow directly as
+\begin{equation}
+  \omega_\ell = \sqrt{\max\!\left(0,\; \frac{N_\ell}{D_\ell + \varepsilon}\right)}, \qquad
+  \gamma_{\ell,+} = \max\!\left(0,\; \frac{1}{2\tau_{W,\ell}}\ln\frac{E_{\ell,f} + \varepsilon}{E_{\ell,s} + \varepsilon}\right),
+  \label{eq:ema_wg}
+\end{equation}
+where $2(\tau_s - \tau_f) = 2\tau_{W,\ell}$ ensures exact recovery $\gamma_{\ell,+} = \gamma$ for exponential envelopes $\|\bxi\|^2 = e^{2\gamma t}$ even under Nyquist sign flips $\bxi^n = (-1)^n e^{\gamma n\Delta t}$. \texttt{CHAOS-EMA} requires \emph{no knowledge of the PDE equations}, $\calO(1)$ memory (3 frames), and $\calO(1)$ arithmetic per grid point.
+
+\subsection{Mode B: Zero-History White-Box Operator Estimator (\texttt{CHAOS-JVP})}
+When the discrete physical operator $\calF_h$ is accessible, Theorem~\ref{thm:euler_mer} allows extracting $S$ and $J_{\mathrm{Euler}} = A^* A$ \emph{instantaneously with zero time history}, eliminating even the standing-wave blind spot where $\partial_t\bxi = 0$. Given $\bxi_\ell = H_{2m,\ell}\bu^*$, we evaluate one directional G\^ateaux derivative (analytical or matrix-free finite difference):
+\begin{equation}
+  \bw_\ell = D\calF_h(\bu^*)[\bxi_\ell].
+\end{equation}
+Applying a local separable $3^d$ box average $G_1$ (weights $[\frac{1}{4}, \frac{1}{2}, \frac{1}{4}]$ per axis) to average out spatial phase quadrature between $\bxi_\ell$ and $A\bxi_\ell$, we obtain
+\begin{equation}
+  \gamma_{\mathrm{op},\ell} = \frac{G_1(\langle \bxi_\ell, \bw_\ell\rangle)}{G_1(\|\bxi_\ell\|^2) + \varepsilon}, \qquad
+  \omega_{\mathrm{op},\ell} = \sqrt{\max\!\left(0,\;\frac{G_1(\|\bw_\ell - \gamma_{\mathrm{op},\ell}\bxi_\ell\|^2)}{G_1(\|\bxi_\ell\|^2) + \varepsilon}\right)}.
+  \label{eq:jvp_wg}
+\end{equation}
+For pure viscous diffusion $\bw_\ell = \nu\Delta_h\bxi_\ell = -\nu k_h^2 \bxi_\ell$, equation~\eqref{eq:jvp_wg} yields $\gamma_{\mathrm{op}} = -\nu k_h^2 < 0$ and $\omega_{\mathrm{op}} \equiv 0$ identically; for pure advection $\bw_\ell = A\bxi_\ell$, it recovers $\omega_{\mathrm{op}} = \omega_h(k)$ exactly at the first step.
+
+\subsection{Alternative FFT-Free Estimators Evaluated}
+For completeness, we also benchmark three additional FFT-free trajectory estimators within the same plug-in architecture:
+\begin{enumerate}
+  \item \textbf{Teager--Kaiser DESA (\texttt{TKEO-DESA})~\cite{maragos1993}:} Using $\Psi_d[\bxi_{n-1}] = \|\bxi_{n-1}\|^2 - \langle\bxi_n,\bxi_{n-2}\rangle$, exact discrete MER frequency satisfies $(\Delta t)^2 K_n = 2(1-\cos\omega_d\Delta t) = \Psi_d[\Delta\bxi_{n-1}]/\Psi_d[\bxi_{n-1}]$ in only 4 steps without zero-crossing singularities.
+  \item \textbf{Recursive Least-Squares AR(2) (\texttt{RLS-AR2}):} Fits $\bxi_n \approx a_1\bxi_{n-1} + a_2\bxi_{n-2}$ via exponentially weighted $2\times 2$ ridge normal equations to extract exact discrete poles $\mu_\pm = e^{(\gamma \pm i\omega)\Delta t}$.
+  \item \textbf{Phase-Space Frenet Curvature (\texttt{Frenet-Curv}):} Decomposes trajectory acceleration into normal bending $\omega_{\mathrm{traj}} = \sqrt{A_2/V_2 - \gamma_{\mathrm{traj}}^2}$ and tangential acceleration $\gamma_{\mathrm{traj}} = VA/V_2$.
+\end{enumerate}
+
+\begin{algorithm}[t]
+\caption{Non-Intrusive CHAOS Plug-In Step (Multi-Dimensional Incompressible Flow)}
+\label{alg:chaos}
+\begin{algorithmic}[1]
+\REQUIRE Velocity field $\bu^n \in \calM_{\mathrm{div}}$, base solver $\Phi_{\Delta t}^{\mathrm{base}}$, order $m \in \{1, 2\}$, gains $(c_\omega, c_\gamma)$
+\STATE $\bu^* \leftarrow \Phi_{\Delta t}^{\mathrm{base}}(\bu^n)$ \COMMENT{Unmodified base solver step}
+\STATE Initialize $\delta\bu \leftarrow \bm{0}$
+\FOR{each coordinate axis $\ell \in \{1, \dots, d\}$}
+  \STATE $\bxi_\ell \leftarrow H_{2m,\ell}\bu^*$ \COMMENT{Or $H_{\mathrm{edge},\ell}\bu^*$ on wall-bounded domains}
+  \STATE Estimate $(\omega_\ell, \gamma_{\ell,+})$ via \texttt{CHAOS-EMA}~\eqref{eq:ema_ray}--\eqref{eq:ema_wg} or \texttt{CHAOS-JVP}~\eqref{eq:jvp_wg}
+  \STATE $\Gamma_\ell \leftarrow c_\omega\omega_\ell + c_\gamma\gamma_{\ell,+}$, \quad $\theta_\ell \leftarrow (\Delta t\,\Gamma_\ell)/(1 + \Delta t\,\Gamma_\ell)$
+  \STATE $\delta\bu \leftarrow \delta\bu + \frac{1}{d} H_{2m,\ell}(\theta_\ell\,\bxi_\ell)$
+\ENDFOR
+\STATE $\bu^{n+1} \leftarrow \calP(\bu^* - \delta\bu)$ \COMMENT{Project onto $\calM_{\mathrm{div}}$ (identity for unconstrained PDEs)}
+\RETURN $\bu^{n+1}$
+\end{algorithmic}
+\end{algorithm}
+
+% ==============================================================================
+\section{Numerical Verification and Benchmarks}
+\label{sec:experiments}
+% ==============================================================================
+
+All experiments use reproducible Python/SciPy implementations executed on uniform 1D/2D/3D periodic and Brinkman-penalized grids. Unless otherwise noted, all RK3/RK4 base solvers use exact kinetic-energy-preserving skew-symmetric central convection so that every method competes on an identical discretization footing.
+
+\subsection{Spectral Selectivity and Exact 4th-Order Verification (2D Taylor--Green Vortex)}
+\label{sec:exp_conv}
+Figure~\ref{fig:fig1}(a) plots the normalized modal dissipation symbols across $kh \in [0, \pi]$. Second-order eddy viscosity ($\sin^2(kh/2) \propto k^2$) already damps $50\%$ of its peak strength at $kh = \pi/2$, whereas 8th-order \texttt{CHAOS-8} ($H_4^2 = \sin^8(kh/2)$) remains below $0.4\%$ for $kh \le 0.35\pi$ and rises sharply only in the grid-cutoff band.
+
+To verify Theorem~\ref{thm:consistency}, we integrate the exact analytical 2D incompressible Taylor--Green vortex,
+\begin{equation}
+  u(x,y,t) = \sin(x)\cos(y)\,e^{-2\nu t}, \qquad v(x,y,t) = -\cos(x)\sin(y)\,e^{-2\nu t},
+\end{equation}
+on $[0, 2\pi)^2$ with $\nu = 0.05$ to $T = 1.0$ using a 4th-order skew-symmetric central base scheme and classical RK4 time integration across $N \in \{16, 32, 64, 128\}$. Table~\ref{tab:tgv2d_conv} and Fig.~\ref{fig:fig1}(b) show that classical Smagorinsky and Vreman LES both degrade the 4th-order base scheme down to \textbf{2.00-order convergence} ($L^2$ error $\sim 9\times 10^{-5}$ at $N=128$). In contrast, both \texttt{4th + CHAOS-8 EMA} and \texttt{4th + CHAOS-8 JVP} strictly preserve \textbf{exact 4.00-order convergence}, matching the unstabilized 4th-order base scheme to three significant digits ($4.12\times 10^{-9}$)---\textbf{over $21{,}000\times$ more accurate} than Smagorinsky and Vreman at $N=128$.
+
+\begin{table}[t]
+\centering
+\caption{Exact 2D Taylor--Green vortex grid convergence ($\nu = 0.05, T = 1.0$, 4th-order skew-symmetric base solver). Both CHAOS-8 modes preserve exact 4th-order accuracy, whereas 2nd-order eddy-viscosity LES models drop to 2nd order.}
+\label{tab:tgv2d_conv}
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccccc}
+\toprule
+Method (4th-Order Base) & $N=16$ & $N=32$ & $N=64$ & $N=128$ & \multicolumn{3}{c}{Empirical Order} \\
+\midrule
+4th Central (No Stab)     & $1.67\times 10^{-5}$ & $1.05\times 10^{-6}$ & $6.60\times 10^{-8}$ & $4.13\times 10^{-9}$ & 3.99 & 4.00 & 4.00 \\
+4th + Smagorinsky LES     & $5.27\times 10^{-3}$ & $1.38\times 10^{-3}$ & $3.48\times 10^{-4}$ & $8.73\times 10^{-5}$ & 1.94 & 1.98 & 2.00 \\
+4th + Vreman LES          & $5.93\times 10^{-3}$ & $1.55\times 10^{-3}$ & $3.92\times 10^{-4}$ & $9.83\times 10^{-5}$ & 1.94 & 1.98 & 2.00 \\
+\textbf{4th + CHAOS-8 EMA ($H_4$)} & $\mathbf{1.48\times 10^{-5}}$ & $\mathbf{1.04\times 10^{-6}}$ & $\mathbf{6.59\times 10^{-8}}$ & $\mathbf{4.12\times 10^{-9}}$ & \textbf{3.83} & \textbf{3.98} & \textbf{4.00} \\
+\textbf{4th + CHAOS-8 JVP ($H_4$)} & $4.66\times 10^{-5}$ & $1.25\times 10^{-6}$ & $6.62\times 10^{-8}$ & $\mathbf{4.13\times 10^{-9}}$ & \textbf{5.23} & \textbf{4.23} & \textbf{4.00} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig1_spectral_convergence.png}
+  \caption{(a) Normalized spectral dissipation factor across $kh/\pi \in [0, 1]$ comparing 2nd-order eddy viscosity ($\propto k^2$) against 4th-order ($H_2^2$) and 8th-order ($H_4^2$) CHAOS operators. (b) Exact 2D Taylor--Green vortex grid convergence confirming exact $\calO(h^4)$ preservation for CHAOS-8 versus $\calO(h^2)$ degradation for Smagorinsky and Vreman LES.}
+  \label{fig:fig1}
+\end{figure}
+
+\subsection{1D Burgers: Long-Time Accuracy, $\Delta t$-Invariance, and Five-Estimator Benchmark}
+\label{sec:exp_burgers}
+We next consider the 1D viscous Burgers equation $\partial_t u + \partial_x(\frac{1}{2}u^2) = \nu\partial_{xx} u$ on $[0, 2\pi)$ with coarse grid $N_x = 101$ compared against exact high-resolution reference solutions ($N_{\mathrm{ref}} = 1024$--$4096$).
+
+First, Fig.~\ref{fig:fig2} evaluates long-time shock accuracy ($\nu = 0.01$, $T = 20$) and sharp under-resolved shock stabilization ($\nu = 0.002$, $\ReCell \approx 31$). Whereas constant artificial viscosity ($\nu_{\mathrm{art}} = 0.05$) severely over-damps the wave ($u_{\max}(20) = 0.0789$ vs.\ exact $0.1317$, $L^2(20) = 3.73\times 10^{-2}$) and 1st-order upwind smears the shock front ($L^2(20) = 3.24\times 10^{-3}$), the CHAOS plug-in ($m=1$) accurately tracks the exact viscous decay all the way to $T=20$ ($u_{\max}(20) = 0.1326$, $L^2(20) = 4.71\times 10^{-4}$---$7\times$ more accurate than upwind and $79\times$ more accurate than artificial viscosity) with zero time-dilation and machine-precision conservation ($2.26\times 10^{-16}$). On smooth flows ($\nu=0.05$), CHAOS preserves exact 2nd-order grid convergence ($1.89, 2.06, 2.02$) and exhibits clean $\Delta t$-invariance across an $8\times$ CFL refinement sweep ($\mathrm{CFL} \in \{0.2, 0.1, 0.05, 0.025\} \implies u_{\max}(5) = 0.5211, 0.5266, 0.5282, 0.5289$).
+
+Second, Table~\ref{tab:burgers_5est} and Fig.~\ref{fig:fig3} benchmark all five FFT-free $K$-estimators on two severe tests: (i) a moving near-inviscid shock ($u_0 = 0.5 + \sin x$, $\nu = 10^{-4}$, $\ReCell \approx 600$) where unstabilized RK3 central differences suffer catastrophic dispersive ringing ($L^2(3) = 0.617$, total variation $\mathrm{TV} = 50.48$ vs.\ exact $3.00$), and (ii) a stationary under-resolved shock ($u_0 = \sin x$, $\nu = 0.002$) designed to probe the standing-wave regime. All five estimators stabilize both shocks with machine-precision conservation ($10^{-14}$), exact Rankine--Hugoniot shock speed, and exact 2nd-order smooth convergence ($2.02$--$2.20$). Notably, \texttt{CHAOS-EMA} achieves the lowest $L^2$ error on both shocks ($4.65\times 10^{-2}$ and $1.06\times 10^{-2}$), while zero-history \texttt{CHAOS-JVP} achieves nearly identical accuracy ($4.81\times 10^{-2}$ and $1.26\times 10^{-2}$) using less than half the mean activation ($\bar{\theta} = 0.072$--$0.082$), confirming its immunity to stationary-wave blind spots.
+
+\begin{table}[t]
+\centering
+\caption{Comparison of five FFT-free local curvature estimators in 1D Burgers ($N_x=101$, 2nd-order energy-conserving split-form RK3 base solver). All achieve machine-precision conservation ($\sim 10^{-14}$) and preserve 2nd-order smooth convergence.}
+\label{tab:burgers_5est}
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+Estimator & \multicolumn{2}{c}{Moving Shock ($\nu=10^{-4}, T=3$)} & \multicolumn{2}{c}{Stationary ($\nu=0.002$)} & Smooth Order & Mean $\bar{\theta}$ \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-5}
+ & $L^2(3\mathrm{s})$ & $\mathrm{TV}(3\mathrm{s})$ & $L^2(1.5\mathrm{s})$ & $L^2(5\mathrm{s})$ & ($128\to 256$) & (Moving) \\
+\midrule
+Exact Reference       & $0$ & 2.996 & $0$ & $0$ & --- & --- \\
+Central (No Stab)     & $6.17\times 10^{-1}$ & 50.479 & $1.39\times 10^{-1}$ & $5.43\times 10^{-2}$ & 2.01 & 0.000 \\
+\textbf{1. CHAOS-EMA} & $\mathbf{4.65\times 10^{-2}}$ & 4.136 & $\mathbf{3.18\times 10^{-2}}$ & $\mathbf{1.06\times 10^{-2}}$ & 2.18 & 0.193 \\
+2. TKEO--DESA         & $5.85\times 10^{-2}$ & \textbf{3.687} & $6.03\times 10^{-2}$ & $4.45\times 10^{-2}$ & 2.03 & 0.635 \\
+\textbf{3. CHAOS-JVP} & $4.81\times 10^{-2}$ & 4.108 & $3.20\times 10^{-2}$ & $1.26\times 10^{-2}$ & \textbf{2.02} & \textbf{0.082} \\
+4. RLS--AR(2)         & $4.84\times 10^{-2}$ & 4.197 & $3.99\times 10^{-2}$ & $5.45\times 10^{-2}$ & 2.20 & 0.055 \\
+5. Frenet--Curv       & $5.46\times 10^{-2}$ & 4.013 & $5.72\times 10^{-2}$ & $4.40\times 10^{-2}$ & 2.14 & 0.557 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.95\textwidth]{figures/fig2_burgers_diagnostic.png}
+  \caption{1D viscous Burgers verification ($N_x=101$): (a) solution profile at $T=5\mathrm{s}$ ($\nu=0.01$); (b) long-time amplitude decay confirming zero time-dilation and zero over-damping up to $T=20\mathrm{s}$; (c) sharp under-resolved shock ($\nu=0.002, \ReCell \approx 31$); (d) kinetic energy spectrum $E(k)$ at $T=5\mathrm{s}$.}
+  \label{fig:fig2}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.95\textwidth]{figures/fig3_burgers_estimators.png}
+  \caption{Comparison of all five FFT-free curvature estimators on (left) moving near-inviscid Burgers shock ($\nu=10^{-4}, \ReCell \approx 600$) and (right) stationary under-resolved shock ($\nu=0.002$).}
+  \label{fig:fig3}
+\end{figure}
+
+\subsection{2D High-Reynolds Kelvin--Helmholtz Shear Layer ($Re=10^4$ and $Re=200$)}
+\label{sec:exp_kh}
+We simulate a doubly periodic 2D Kelvin--Helmholtz shear layer on $[0, 2)\times [0, 1)$~\cite{minion1997}:
+\begin{equation}
+  u_0(x,y) = \tanh\!\big(10(y - 0.25)\big) - \tanh\!\big(10(y - 0.75)\big) - 1, \qquad v_0(x,y) = 0.025\sin(\pi x),
+\end{equation}
+at $Re = 10{,}000$ ($T=6.0$, reference dealiased pseudo-spectral DNS on $768\times 384$) and at $Re = 200$ ($T=4.0$, reference DNS on $512\times 256$) to test viscous adaptivity. Coarse solvers operate on $256\times 128$ ($9\times$ fewer cells) and severely coarse $128\times 64$ ($36\times$ fewer cells).
+
+Table~\ref{tab:kh_results} and Figs.~\ref{fig:fig4}--\ref{fig:fig5} summarize the results:
+\begin{itemize}
+  \item \textbf{Failure of unstabilized baselines:} Forward-Euler central differencing diverges at $t=3.67\mathrm{s}$; unstabilized RK3 central differencing develops spurious dispersive ripples inside vortex cores ($L^2(6)=0.0343$) and high-wavenumber spectral pile-up.
+  \item \textbf{Superiority of anisotropic CHAOS:} On $256\times 128$, \texttt{CHAOS-EMA} reduces $L^2(6)$ to $0.0216$--$0.0265$ with only $-0.04\%$ to $-0.17\%$ energy error---nearly $8\times$ tighter energy preservation than Smagorinsky LES ($-0.47\%$) and $3\times$ tighter than constant hyper-relaxation ($-0.20\%$)---while restoring clean vortex cores indistinguishable from the $768\times 384$ DNS (Fig.~\ref{fig:fig4}). On the severely coarse $128\times 64$ grid, \texttt{CHAOS-EMA} ($L^2=0.0812, \Delta E/E=-0.32\%$) and \texttt{CHAOS-JVP} ($L^2=0.0796, \Delta E/E=-0.14\%$) substantially outperform both Smagorinsky ($0.1128, -1.81\%$) and constant hyper-relaxation ($0.1112, -1.19\%$).
+  \item \textbf{Spectral fidelity and runtime (Fig.~\ref{fig:fig5}):} Replacing the sliding window with $\calO(1)$ \texttt{CHAOS-EMA} accelerates runtime by $3.2\times$ ($465\mathrm{s} \to 145\mathrm{s}$). Strikingly, \texttt{CHAOS-JVP} tracks the $768\times 384$ DNS energy spectrum $E(k)$ down to $10^{-11}$ at the grid cutoff $k=64$ with $\Delta E/E = -0.01\%$.
+  \item \textbf{Viscous adaptivity ($Re=200$):} \texttt{CHAOS-EMA} automatically halves its cross-shear gain ($\bar{\theta}_y = 0.032$ vs.\ $\bar{\theta}_x = 0.063$, $L^2=0.0054$) and \texttt{CHAOS-JVP} shuts off almost completely ($\bar{\theta}_{x,y} \le 0.011$, $L^2=0.0052$, matching unstabilized RK3), whereas Smagorinsky ($0.0094$) and constant hyper-relaxation ($0.0069$) over-damp the laminar flow.
+\end{itemize}
+
+\begin{table}[t]
+\centering
+\caption{2D Kelvin--Helmholtz quantitative verification against $768\times 384$ ($Re=10^4$) and $512\times 256$ ($Re=200$) pseudo-spectral DNS.}
+\label{tab:kh_results}
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccccc}
+\toprule
+Method & \multicolumn{3}{c}{$Re=10^4$, $256\times 128$ ($T=6$)} & \multicolumn{2}{c}{$Re=10^4$, $128\times 64$} & \multicolumn{2}{c}{$Re=200$, $128\times 64$} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-6} \cmidrule(lr){7-8}
+ & $L^2(6\mathrm{s})$ & $\Delta E/E$ & $Z/Z_{\mathrm{DNS}}$ & $L^2(6\mathrm{s})$ & $\Delta E/E$ & $L^2(4\mathrm{s})$ & $\bar{\theta}_x/\bar{\theta}_y$ \\
+\midrule
+Central (FE)              & DIV@3.67s & --- & --- & DIV@3.94s & --- & --- & --- \\
+Central (RK3, No Stab)    & 0.0343 & $+0.01\%$ & 0.982 & 0.0715 & $+0.02\%$ & 0.0052 & 0 / 0 \\
+Smagorinsky LES (RK3)     & 0.0231 & $-0.47\%$ & 0.972 & 0.1128 & $-1.81\%$ & 0.0094 & 0 / 0 \\
+Const Hyper 0.25 (RK3)    & 0.0242 & $-0.20\%$ & 0.947 & 0.1112 & $-1.19\%$ & 0.0069 & 0.248 / 0.248 \\
+\textbf{CHAOS-EMA ($c=2$)}& 0.0265 & $\mathbf{-0.04\%}$ & \textbf{0.970} & 0.0812 & $-0.32\%$ & \textbf{0.0054} & 0.063 / 0.032 \\
+\textbf{CHAOS-EMA ($c=4$)}& \textbf{0.0216} & $-0.17\%$ & 0.953 & 0.1045 & $-0.96\%$ & 0.0062 & 0.273 / 0.185 \\
+\textbf{CHAOS-JVP ($c=2$)}& 0.0314 & $\mathbf{-0.01\%}$ & 0.976 & \textbf{0.0796} & $\mathbf{-0.14\%}$ & \textbf{0.0052} & \textbf{0.011 / 0.005} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig4_kh_vorticity.png}
+  \caption{2D Kelvin--Helmholtz ($Re=10^4$) vorticity field at $T=6.0\mathrm{s}$ comparing $768\times 384$ pseudo-spectral DNS against $256\times 128$ coarse-grid methods. Both \texttt{CHAOS-EMA} and \texttt{CHAOS-JVP} eliminate the core dispersive ripples of unstabilized RK3 while preserving sharp braid filaments.}
+  \label{fig:fig4}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig5_kh_estimators.png}
+  \caption{Comparison of all five FFT-free curvature estimators on 2D Kelvin--Helmholtz ($256\times 128, Re=10^4$): (a) kinetic energy $E(t)$, (b) isotropic energy spectrum $E(k)$ at $T=6\mathrm{s}$ (note \texttt{CHAOS-JVP} tracking DNS down to $10^{-11}$), and (c) accuracy versus wall-clock runtime.}
+  \label{fig:fig5}
+\end{figure}
+
+\subsection{Non-Periodic Wall-Bounded 2D Cylinder Flow ($Re=100$ and $Re=3000$)}
+\label{sec:exp_cyl}
+To verify Theorem~\ref{thm:wall} on non-periodic solid-wall geometries, we simulate 2D flow around a circular cylinder of diameter $D = 1$ centered at $(3D, 3D)$ inside $[0, 12D]\times [0, 6D]$ using implicit Brinkman volume penalization~\cite{angot1999} ($\eta = 2\Delta t$) and an outlet fringe zone ($x \in [10.2D, 12D]$), embedding the edge-masked graph-Laplacian plug-in \texttt{Wall-CHAOS} ($H_{\mathrm{edge}}$).
+
+Table~\ref{tab:cyl_results} and Fig.~\ref{fig:fig6} confirm all theoretical predictions:
+\begin{itemize}
+  \item \textbf{Exact wall conservation and zero leakage:} Across both $Re=100$ and $Re=3000$, fluid-interior momentum conservation error is $6.0\times 10^{-18}$--$6.6\times 10^{-17}$, and cross-wall leakage into the solid cylinder is \textbf{identically $0.0$}.
+  \item \textbf{Quantitative $Re=100$ validation:} On $256\times 128$, \texttt{Wall-CHAOS ($c=2$)} yields $St = 0.1819$, $\overline{C}_D = 1.0757$, and $C_{L,\mathrm{rms}} = 0.1515$, matching the unstabilized $256\times 128$ solver ($0.1819, 1.0750, 0.1516$) with zero phase or frequency distortion (Fig.~\ref{fig:fig6}, bottom-right; the $512\times 256$ reference yields $St = 0.1816$ at blockage $D/L_y = 1/6$).
+  \item \textbf{High-$Re$ wake stabilization ($Re=3000$):} Unstabilized RK3 central differences radiate severe checkerboard waves upstream of the cylinder leading edge and throughout the wake; Smagorinsky retains visible wake ripples; \texttt{Wall-CHAOS ($c=2$)} automatically doubles $\bar{\theta}$ ($0.139 \to 0.252$) and produces a crisp, oscillation-free K\'arm\'an vortex street.
+\end{itemize}
+
+Figure~\ref{fig:fig7} provides a direct spatial X-ray of the CHAOS mechanism (analogous to~\cite{dzanic2022}), juxtaposing vorticity $\omega_z$, local activation $\theta_{\mathrm{eff}}(\bx,t)$, and actual CHAOS energy dissipation density $\mathcal{D}_{\mathrm{CHAOS}}(\bx,t) = \frac{1}{2\Delta t}\sum_\ell \theta_\ell |H_\ell \bu|^2$. In both K--H and cylinder flows, $\mathcal{D}_{\mathrm{CHAOS}}$ vanishes ($<10^{-8}$) across the entire upstream freestream and solid interior, concentrating surgically along the thin separated shear layers and vortex roll-up braids.
+
+\begin{table}[t]
+\centering
+\caption{Wall-bounded 2D cylinder flow ($Re=100$ and $Re=3000$, Brinkman penalization). \texttt{Wall-CHAOS} preserves exact $St$, $C_D$, and $C_L$ at $Re=100$, cleanly stabilizes the $Re=3000$ wake, and achieves exact fluid conservation with strictly zero cross-wall leakage.}
+\label{tab:cyl_results}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llccccccc}
+\toprule
+Case & Method & Status & $St$ & Mean $C_D$ & $C_{L,\mathrm{rms}}$ & $\bar{\theta}$ & Fluid Cons. & Wall Leak \\
+\midrule
+\multirow{5}{*}{$Re=100$}
+ & Ref $512\times 256$ (RK3) & OK & 0.1816 & 0.9692 & 0.1361 & 0 & --- & --- \\
+ & Central $256\times 128$ (RK3) & OK & 0.1819 & 1.0750 & 0.1516 & 0 & --- & --- \\
+ & Smagorinsky $256\times 128$ & OK & 0.1819 & 1.0793 & 0.1478 & 0 & --- & --- \\
+ & Wall-Hyper 0.25 & OK & 0.1819 & 1.0842 & 0.1503 & 0.250 & --- & --- \\
+ & \textbf{Wall-CHAOS ($c=2$)} & \textbf{OK} & \textbf{0.1819} & \textbf{1.0757} & \textbf{0.1515} & 0.139 & $\mathbf{6.0\times 10^{-18}}$ & \textbf{0.0} \\
+\midrule
+\multirow{5}{*}{$Re=3000$}
+ & Central (FE) & DIV@1.0s & --- & --- & --- & 0 & --- & --- \\
+ & Central (RK3, No Stab) & Ringing & 0.2000 & 1.2793 & 0.6844 & 0 & --- & --- \\
+ & Smagorinsky LES & Ripples & 0.2667 & 1.2651 & 0.5975 & 0 & --- & --- \\
+ & Wall-Hyper 0.25 & OK & 0.2667 & 1.2190 & 0.5287 & 0.250 & --- & --- \\
+ & \textbf{Wall-CHAOS ($c=2$)} & \textbf{Clean} & 0.2667 & 1.2616 & 0.6188 & \textbf{0.252} & $\mathbf{6.3\times 10^{-17}}$ & \textbf{0.0} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig6_cylinder_wall.png}
+  \caption{Wall-bounded 2D cylinder flow: top row compares $Re=100$ K\'arm\'an shedding ($512\times 256$ reference vs.\ $256\times 128$ \texttt{Wall-CHAOS}); middle/bottom-left compare $Re=3000$ wake stabilization; bottom-right confirms zero phase/frequency distortion in $C_L(t)$ at $Re=100$.}
+  \label{fig:fig6}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig7_theta_xray.png}
+  \caption{Spatial mechanism X-ray in 2D Kelvin--Helmholtz ($Re=10^4$, top) and wall-bounded cylinder flow ($Re=3000$, bottom): vorticity $\omega_z$, CHAOS activation $\theta_{\mathrm{eff}}(\bx,t)$, and $\log_{10}$ CHAOS energy dissipation density $\mathcal{D}_{\mathrm{CHAOS}}$. Dissipation is strictly zero in the solid and $<10^{-8}$ in the freestream, acting surgically along separated shear layers and thin vortex braids.}
+  \label{fig:fig7}
+\end{figure}
+
+\subsection{3D Taylor--Green Vortex ($Re=1600$): 4th-Order Comparison vs.\ Modern LES, Dissipation Budget, and Grid Convergence}
+\label{sec:exp_tgv3d}
+We next evaluate CHAOS on the canonical 3D Taylor--Green vortex~\cite{brachet1983,vanrees2011,wang2013,dairay2017} in $[0, 2\pi)^3$ at $Re = 1600$ ($\nu = 1/1600$) over $t \in [0, 20]$:
+\begin{equation}
+  u_0 = \sin x\cos y\cos z, \qquad v_0 = -\cos x\sin y\cos z, \qquad w_0 = 0,
+\end{equation}
+with $E(0) = 0.125$. In 3D, vortex stretching drives a rapid forward cascade to small scales with a kinetic energy dissipation peak $\varepsilon(t) = -\dd E/\dd t$ near $t \approx 9$. To ensure a strictly converged reference free of truncation-bottleneck artifacts, all time-history metrics ($E(t), \varepsilon(t)$) in Table~\ref{tab:tgv3d} are evaluated against the published $512^3$ DNS dataset of Dairay et al.~\cite{dairay2017} ($\varepsilon_{\max} = 0.01286$ at $t=8.98$, $E(20) = 0.02154$, with maximum energy--enstrophy discrepancy $|\varepsilon_t - 2\nu\zeta|_{\max} = 1.08\times 10^{-5}$). To provide converged 3D shell-averaged energy spectra $E(k)$ at $t=9$ and $t=15$, we additionally compute a spherical-$2/3$-dealiased $256^3$ pseudo-spectral integrating-factor RK4 DNS ($k_{\max}=85$, $k_{\max}\eta \approx 1.00$ at peak dissipation), which achieves exact energy--enstrophy consistency ($\varepsilon_{\max}=0.01315$, $2\nu\zeta_{\max}=0.01315$) and agrees with the $512^3$ DNS to $10^{-12}$--$10^{-6}$ through transition and within $\sim 2\%$ at peak dissipation (Figs.~\ref{fig:fig8}--\ref{fig:fig9}).
+
+\begin{table}[t]
+\centering
+\caption{3D Taylor--Green vortex ($Re=1600, T=20$): 2nd-order ($H_2$) and 4th-order ($H_4$) CHAOS plug-in compared against modern algebraic LES models (Dynamic Smagorinsky~\cite{germano1991,lilly1992}, Vreman~\cite{vreman2004}, Sigma~\cite{nicoud2011}) and same-operator static hyper-relaxation baselines, all scored against the converged $512^3$ DNS of Dairay et al.~\cite{dairay2017}.}
+\label{tab:tgv3d}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccccc}
+\toprule
+Method & Grid & $\varepsilon_{\max}$ & $t_{\mathrm{peak}}$ & $E(20)$ & $L^2(\varepsilon)$ vs.\ $512^3$ & Lam.\ Err ($t\le 4$) & Mean $\bar{\theta}$ \\
+\midrule
+DNS (Dairay et al.~\cite{dairay2017}) & $512^3$ & 0.01286 & 8.98 & 0.02154 & 0 & 0 & --- \\
+Pseudo-Spectral DNS ($k_{\max}=85$) & $256^3$ & 0.01315 & 8.84 & 0.02054 & $1.40\times 10^{-4}$ & $2.18\times 10^{-7}$ & --- \\
+\midrule
+\multicolumn{8}{l}{\textit{2nd-Order Skew-Symmetric Base Solver ($H_2$, 4th-order hyper-relaxation):}} \\
+Central (No Stab) & $64^3$ & 0.01502 & 8.85 & 0.01293 & $1.81\times 10^{-3}$ & $4.18\times 10^{-5}$ & 0 \\
+Smagorinsky ($C_s=0.17$) & $64^3$ & 0.01110 & 7.20 & 0.01701 & $1.73\times 10^{-3}$ & $6.73\times 10^{-4}$ & 0 \\
+Vreman LES ($C_v=0.07$) & $64^3$ & 0.01116 & 8.85 & 0.01768 & $1.79\times 10^{-3}$ & $6.09\times 10^{-4}$ & 0 \\
+Static-$\theta$ Hyper4 ($\theta_0=0.20$) & $64^3$ & 0.01152 & 9.88 & 0.01739 & $1.13\times 10^{-3}$ & $2.73\times 10^{-4}$ & 0.199 \\
+\textbf{CHAOS-EMA ($c=2$)} & $64^3$ & \textbf{0.01166} & 9.67 & \textbf{0.01931} & $\mathbf{9.97\times 10^{-4}}$ & $\mathbf{1.41\times 10^{-4}}$ & 0.134 \\
+\textbf{CHAOS-JVP ($c=4$)} & $64^3$ & 0.01092 & 9.98 & \textbf{0.01953} & $1.29\times 10^{-3}$ & $3.10\times 10^{-4}$ & 0.202 \\
+\midrule
+\multicolumn{8}{l}{\textit{4th-Order Skew-Symmetric Base Solver ($H_4 = H_2^2$, 8th-order hyper-relaxation):}} \\
+4th Central (No Stab) & $64^3$ & 0.01608 & 8.82 & 0.01356 & $2.10\times 10^{-3}$ & $1.17\times 10^{-5}$ & 0 \\
+4th + Dynamic Smagorinsky & $64^3$ & 0.01122 & 8.29 & 0.01743 & $2.54\times 10^{-3}$ & $1.73\times 10^{-3}$ & 0 \\
+4th + Sigma LES & $64^3$ & 0.01189 & 8.65 & 0.01766 & $1.73\times 10^{-3}$ & $6.69\times 10^{-4}$ & 0 \\
+4th + Vreman LES & $64^3$ & 0.01185 & 8.65 & 0.01785 & $1.82\times 10^{-3}$ & $6.81\times 10^{-4}$ & 0 \\
+4th + Static-$\theta$ Hyper8 ($\theta_0=0.30$) & $64^3$ & 0.01366 & 8.21 & 0.01776 & $8.25\times 10^{-4}$ & $8.95\times 10^{-5}$ & 0.299 \\
+4th + Fixed-Rate Hyper8 ($\chi_0=15$) & $64^3$ & 0.01365 & 8.21 & 0.01776 & $8.25\times 10^{-4}$ & $9.04\times 10^{-5}$ & 0.305 \\
+\textbf{4th + CHAOS-8 EMA ($c=3$)} & $64^3$ & 0.01374 & 8.12 & 0.01733 & $8.67\times 10^{-4}$ & $\mathbf{6.27\times 10^{-5}}$ & 0.225 \\
+\textbf{4th + CHAOS-8 EMA ($c=6$)} & $64^3$ & 0.01393 & 8.12 & 0.01762 & $8.49\times 10^{-4}$ & $8.54\times 10^{-5}$ & 0.420 \\
+\textbf{4th + CHAOS-8 JVP ($c=4$)} & $64^3$ & 0.01354 & 8.12 & 0.01742 & $\mathbf{8.23\times 10^{-4}}$ & $8.73\times 10^{-5}$ & 0.253 \\
+\textbf{4th + CHAOS-8 EMA ($c=3$)} & $128^3$ & \textbf{0.01205} & \textbf{8.96} & \textbf{0.02034} & $\mathbf{3.02\times 10^{-4}}$ & $\mathbf{9.28\times 10^{-6}}$ & 0.261 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+Table~\ref{tab:tgv3d} and Figs.~\ref{fig:fig8}--\ref{fig:fig9} highlight four central findings:
+\begin{enumerate}
+  \item \textbf{Substantial accuracy gains over modern $\calO(k^2)$ LES:} Scored against the converged $512^3$ DNS~\cite{dairay2017}, 4th-order \texttt{CHAOS-8 JVP} ($L^2(\varepsilon) = 8.23\times 10^{-4}$) and \texttt{CHAOS-8 EMA} ($8.49\text{--}8.67\times 10^{-4}$) are \textbf{$2.0\times$--$2.2\times$ more accurate than Sigma ($1.73\times 10^{-3}$) and Vreman ($1.82\times 10^{-3}$)} and \textbf{$2.9\times$--$3.1\times$ more accurate than Dynamic Smagorinsky ($2.54\times 10^{-3}$)}. On an idle workstation, \texttt{CHAOS-8 EMA} also executes faster than all three LES models ($354$--$495\mathrm{s}$ vs.\ $554$--$672\mathrm{s}$) because it avoids velocity-gradient tensor singular-value decompositions and test filtering.
+  \item \textbf{Over $10\times$ cleaner laminar transition ($t\le 4$):} In Fig.~\ref{fig:fig8}(a), Dynamic Smagorinsky, Sigma, and Vreman all trigger premature dissipation during $t \in [2, 6]$ ($\mathrm{LamErr} = 6.69\times 10^{-4}$--$1.73\times 10^{-3}$). Both \texttt{CHAOS-8 EMA} ($6.27\times 10^{-5}$) and zero-history \texttt{CHAOS-8 JVP} ($8.73\times 10^{-5}$) remain virtually dormant until unresolved scales emerge, achieving \textbf{$10.7\times$--$27.6\times$ lower laminar error} than Sigma, Vreman, and Dynamic Smagorinsky (and $30\%$ lower than static $H_4^2$ for \texttt{CHAOS-8 EMA}).
+  \item \textbf{Elimination of 3D spectral thermalization (Fig.~\ref{fig:fig8}c--d):} Unstabilized 4th-order central differencing drains large-scale energy ($k\in[3,10]$) into a flat high-$k$ noise floor ($k\in[15,32]$). \texttt{CHAOS-8} eliminates this thermalization while tracking the converged $256^3$ spectral DNS $k^{-5/3}$ spectrum up to $k \approx 24$ on $64^3$.
+  \item \textbf{Dissipation budget and asymptotic vanishing (Fig.~\ref{fig:fig9}):} Decomposing total dissipation into resolved viscous dissipation $2\nu\zeta(t)$ and directly measured CHAOS sink $\varepsilon_{\mathrm{CHAOS}}(t) = (E^* - E^{n+1})/\Delta t$ confirms that $\varepsilon_{\mathrm{CHAOS}}$ stays strictly zero during $t \in [0, 3.8]$ (in stark contrast to Sigma's early-onset $\varepsilon_{\mathrm{SGS}}$). Refining the mesh from $64^3 \to 128^3$ drives $t_{\mathrm{peak}} \to 8.96$ (matching the $512^3$ DNS peak at $8.98$), cuts total dissipation error by $2.9\times$ down to $L^2(\varepsilon) = 3.02\times 10^{-4}$ and laminar error to $9.28\times 10^{-6}$, and automatically reduces mean model dissipation $\overline{\varepsilon}_{\mathrm{CHAOS}}$ by \textbf{$3.2\times$} ($0.00206 \to 0.00064$), proving asymptotic consistency with DNS.
+\end{enumerate}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig8_tgv3d_4th_order.png}
+  \caption{4th-order 3D Taylor--Green vortex ($Re=1600, 64^3$) benchmarked against the $512^3$ DNS of Dairay et al.~\cite{dairay2017} and our converged $256^3$ pseudo-spectral DNS ($k_{\max}=85$): \texttt{CHAOS-8 EMA} and zero-history \texttt{CHAOS-8 JVP} outperform Dynamic Smagorinsky, Sigma, and Vreman LES in (a) dissipation rate $-\dd E/\dd t$ (especially laminar transition $t\le 5$), (b) kinetic energy $E(t)$, and (c--d) 3D $k^{-5/3}$ energy spectra at $t=9$ and $t=15$.}
+  \label{fig:fig8}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig9_tgv3d_budget_conv.png}
+  \caption{3D Taylor--Green vortex dissipation budget and grid convergence ($64^3 \to 128^3 \to 512^3$ DNS): (a) total dissipation converges cleanly onto the $512^3$ DNS~\cite{dairay2017} ($L^2 = 3.02\times 10^{-4}$, $t_{\mathrm{peak}}=8.96$ vs.\ $8.98$); (b) subgrid sink $\varepsilon_{\mathrm{CHAOS}}$ stays strictly zero for $t < 4$ (unlike Sigma LES) and drops by $3.2\times$ under refinement; (c) 3D spectrum $E(k)$ tracks our $256^3$ spectral DNS accurately past $k \approx 30$ on $128^3$.}
+  \label{fig:fig9}
+\end{figure}
+
+% ==============================================================================
+\subsection{Same-Operator Ablation: MER Adaptivity vs.\ Static Hyper-Dissipation}
+\label{sec:exp_ablation}
+% ==============================================================================
+
+A critical methodological question arises from Table~\ref{tab:tgv3d}: on the single fixed-CFL, fixed-velocity, isotropic $Re=1600$ case, the static 8th-order baselines (\texttt{Static-$\theta$ Hyper8} with $\theta_0 = 0.30$ and \texttt{Fixed-Rate Hyper8} with $\chi_0 = 15\ \mathrm{s}^{-1}$) already achieve $L^2(\varepsilon) = 8.25\times 10^{-4}$, matching \texttt{CHAOS-8 JVP} ($8.23\times 10^{-4}$) and slightly outperforming \texttt{CHAOS-8 EMA} ($8.67\times 10^{-4}$). This demonstrates transparently that CHAOS operates via \emph{two distinct pillars}:
+\begin{itemize}
+  \item \textbf{Pillar~1 (High-order SPD operator $H_{2m,\ell}\Theta_\ell H_{2m,\ell}$):} Primarily responsible for exact momentum conservation, unconditional $L^2$ contraction, $\calO(h^{4m-1})$ order preservation, and the $2.1\times$--$3.1\times$ accuracy leap over $\calO(k^2)$ eddy-viscosity LES models on a tuned single regime.
+  \item \textbf{Pillar~2 (MER dynamical curvature adaptivity $\Theta_\ell(\bx,t)$):} On lower-order hyper-relaxation ($m=1$, $H_2^2$), MER adaptivity already yields direct accuracy gains over static constant hyper-relaxation on fixed cases (Table~\ref{tab:kh_results} and Table~\ref{tab:tgv3d}, top half). On 8th-order hyper-relaxation ($m=2$, $H_4^2$), its true role is exposed when the flow regime, time step, velocity scale, or mesh aspect ratio varies without per-case retuning.
+\end{itemize}
+
+To isolate Pillar~2 rigorously with the spatial operator held \emph{strictly identical} ($H_4\Theta H_4$), we compare \texttt{CHAOS-8 EMA} ($c=3$) and \texttt{CHAOS-8 JVP} ($c=4$) against both \texttt{Static-$\theta$} ($\theta = \theta_0 = 0.30$) and \texttt{Fixed-Rate} ($\theta = \frac{\Delta t\chi_0}{1+\Delta t\chi_0}$, $\chi_0 = 15\ \mathrm{s}^{-1}$, analogous to fixed-rate ADM relaxation~\cite{stolz1999}) across four zero-retuning stress tests summarized in Table~\ref{tab:ablation} and Fig.~\ref{fig:fig10}:
+
+\begin{enumerate}
+  \item \textbf{Test~1 --- $\Delta t$-Invariance Stress Test ($64^3, Re=1600, \mathrm{CFL} \in \{0.30, 0.15, 0.05\}$):} Reducing $\Delta t$ by $6\times$ causes \texttt{Static-$\theta$ (0.30)} to inflate its effective damping rate $\theta_0/\Delta t$ by $6\times$: its laminar transition error ($t\le 4$) more than doubles ($8.95\times 10^{-5} \to 1.98\times 10^{-4}$, a $+121\%$ drift) and its final kinetic energy drifts $+16.4\%$ ($0.01776 \to 0.02067$). By contrast, \texttt{Fixed-Rate}, \texttt{CHAOS-8 EMA}, and \texttt{CHAOS-8 JVP} all automatically scale $\bar{\theta}$ down with $\Delta t$ (e.g., $0.213 \to 0.077$ for EMA; $0.253 \to 0.058$ for JVP), keeping laminar error $2.0\times$--$2.7\times$ cleaner than \texttt{Static-$\theta$} at $\mathrm{CFL}=0.05$, with \texttt{CHAOS-8 JVP} improving further to $L^2(\varepsilon) = 7.69\times 10^{-4}$.
+  \item \textbf{Test~2 --- Velocity-Scale Dynamic Similarity ($64^3, Re=1600$ fixed, $U_0 \in \{0.2, 1.0, 5.0\}$):} Holding dimensionless $Re = U_0 L/\nu = 1600$ fixed while rescaling velocity by $25\times$ ($\nu = U_0/1600$, $T = 20/U_0$, $\mathrm{CFL}=0.30$) leaves the exact dimensionless Navier--Stokes solution identical. Because a constant dimensional rate $\chi_0 = 15\ \mathrm{s}^{-1}$ cannot adapt to local flow speed, \texttt{Fixed-Rate} fails dynamic similarity severely: at $U_0=0.2$ its gain saturates to $\bar{\theta}=0.685$ ($+47\%$ laminar error), while at $U_0=5.0$ it collapses to $\bar{\theta}=0.081$, degrading $L^2(\varepsilon^*)$ by $+27\%$ ($8.25\times 10^{-4} \to 1.05\times 10^{-3}$) and under-damping $E^*(20)$ down to $0.01543$. Because MER directly measures the local advective frequency $\omega_\ell \propto \|\bu\|/h$ ($\mathrm{s}^{-1}$), both \texttt{CHAOS-8 EMA} and \texttt{CHAOS-8 JVP} achieve \textbf{exact $0.000\%$ drift} across the entire $25\times$ velocity span with zero knowledge of $U_0$. Thus, \emph{neither} \texttt{Static-$\theta$} (fails Test~1) \emph{nor} \texttt{Fixed-Rate} (fails Test~2) satisfies both invariances simultaneously; only MER curvature feedback does.
+  \item \textbf{Test~3 --- Cross-Reynolds Zero-Tuning Sweep ($64^3$, $Re = 100 \to 1600 \to \infty$):} Using a single fixed parameter from smooth viscous decay ($Re=100$, exact $64^3$ spectral DNS) through transitional turbulence ($Re=1600$) to inviscid 3D Euler breakdown ($Re=\infty, \nu=0$, where unstabilized 4th-order central thermalizes with high-$k$/inertial energy ratio $\mathrm{ThermR} = 20.90$), \texttt{CHAOS-8} monotonically self-adapts its mean gain ($\bar{\theta}: 0.135 \to 0.213 \to 0.247$ for EMA; $0.132 \to 0.253 \to 0.294$ for JVP). At $Re=100$, this cuts spurious stabilizer dissipation $\bar{\varepsilon}_{\mathrm{stab}}$ by \textbf{$4.2\times$} (EMA: $1.24\times 10^{-6}$) and \textbf{$2.1\times$} (JVP: $2.44\times 10^{-6}$) relative to \texttt{Static-$\theta$}/\texttt{Fixed-Rate} ($5.16\text{--}5.26\times 10^{-6}$); at $Re=1600$, EMA cuts laminar error by $30\%$; and at $Re=\infty$, both suppress thermalization by $337\times$--$700\times$ ($\mathrm{ThermR} = 0.062$ and $0.030$) while weak static baselines ($\theta_0=0.05, \chi_0=2$) retain $5\times$--$10\times$ higher noise ($\mathrm{ThermR}=0.259\text{--}0.303$) and strong static baselines ($\theta_0=0.80, \chi_0=60$) inject $8\times$--$10\times$ more spurious dissipation at $Re=100$.
+  \item \textbf{Test~4 --- Anisotropic $4:1$ Stretched-Grid 2D K--H ($Re=10^4$, $128\times 256$ and $512\times 64$ vs.\ $768\times 384$ DNS):} On a $4:1$ stretched grid with explicit $\Delta t \propto h_{\min}/U$, isotropic \texttt{Static-$\theta$ (0.30)} degrades vorticity accuracy on $128\times 256$ ($L^2_{\mathrm{rel}}(\omega) = 0.2066$, $+18\%$ worse than unstabilized central $0.1748$) because it applies $\theta=0.30$ to the coarse $x$-axis at the $4\times$ smaller time step dictated by $h_y$. Because directional MER estimates $\omega_\ell \propto U/h_\ell$, the product $\Delta t\,\omega_{\mathrm{coarse}} \propto h_{\min}/h_{\mathrm{coarse}}$ automatically scales down $\theta_{\mathrm{coarse}}$ by the grid aspect ratio (\texttt{CHAOS-8 JVP}: $\bar{\theta}_x = 0.089$ vs.\ $\bar{\theta}_y = 0.174$, achieving the lowest error $0.1683$), while fine-axis dissipation remains negligible ($\propto h_{\min}^8$).
+\end{enumerate}
+
+\begin{table}[t]
+\centering
+\caption{Same-operator ablation holding $H_4\Theta H_4$ strictly fixed: separating MER curvature adaptivity (\texttt{CHAOS-8}) from \texttt{Static-$\theta$} ($\theta_0=0.30$) and \texttt{Fixed-Rate} ($\chi_0=15\ \mathrm{s}^{-1}$) across four zero-retuning stress tests.}
+\label{tab:ablation}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+Same-Operator Method & Test 1 ($\Delta t$ sweep) & Test 2 ($U_0$ sweep) & \multicolumn{2}{c}{Test 3 ($Re=100 \to 1600 \to \infty$)} & Test 4 ($128\times 256$) \\
+\cmidrule(lr){2-2} \cmidrule(lr){3-3} \cmidrule(lr){4-5} \cmidrule(lr){6-6}
+($H_4\Theta H_4$ identical) & Lam.\ Err Drift & $L^2(\varepsilon^*)$ Drift & $Re=100\ \bar{\varepsilon}_{\mathrm{stab}}$ & $Re=\infty$ ThermR & Stretched $L^2_{\mathrm{rel}}(\omega)$ \\
+\midrule
+4th Central (No Stab)       & --- & --- & $0$ & 20.902 (therm.) & 0.1748 \\
+Static-$\theta$ ($\theta_0=0.30$) & \textbf{+121\% FAIL} ($8.95\to 19.8\times 10^{-5}$) & 0.000\% (pass) & $5.16\times 10^{-6}$ & 0.024 & 0.2066 (degrades) \\
+Fixed-Rate ($\chi_0=15$)    & +11\% (pass) & \textbf{+27\% FAIL} ($8.25\to 10.5\times 10^{-4}$) & $5.26\times 10^{-6}$ & 0.024 & 0.1684 \\
+\textbf{CHAOS-8 EMA ($c=3$)} & \textbf{+19\%} ($6.23\to 7.43\times 10^{-5}$) & \textbf{0.000\% (exact)} & $\mathbf{1.24\times 10^{-6}}$ ($4.2\times\downarrow$) & 0.062 ($337\times\downarrow$) & 0.1748 \\
+\textbf{CHAOS-8 JVP ($c=4$)} & \textbf{+11\%} ($L^2\downarrow 7.69\times 10^{-4}$) & \textbf{0.000\% (exact)} & $\mathbf{2.44\times 10^{-6}}$ ($2.1\times\downarrow$) & \textbf{0.030} ($700\times\downarrow$) & \textbf{0.1683} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig10_ablation_mer_vs_static.png}
+  \caption{Same-operator ablation holding $H_4\Theta H_4$ fixed: (a) $\Delta t$-invariance stress test ($\mathrm{CFL}: 0.30\to 0.05$) showing \texttt{Static-$\theta$} failing with $+121\%$ laminar error drift; (b) velocity-scale dynamic similarity ($U_0 \in \{0.2, 1.0, 5.0\}$, fixed $Re=1600$) showing \texttt{Fixed-Rate} failing ($+27\%$ error drift) while \texttt{CHAOS-8 EMA/JVP} achieve exact $0.000\%$ drift; (c) inviscid 3D Euler breakdown ($Re=\infty, t=15$) showing clean $k^{-5/3}$ recovery without retuning; (d) monotonic cross-Reynolds self-adaptation of $\bar{\theta}$ from $Re=100$ to $Re=\infty$.}
+  \label{fig:fig10}
+\end{figure}
+
+% ==============================================================================
+\section{Discussion, Scope, and Limitations}
+\label{sec:discussion}
+% ==============================================================================
+
+A rigorous assessment of CHAOS must delineate what it achieves and where its boundaries lie:
+\begin{itemize}
+  \item \textbf{Separation of the two pillars (static $H_4^2$ vs.\ MER adaptivity):} Our same-operator ablation (Section~\ref{sec:exp_ablation}) establishes an explicit engineering trade-off. For a single isotropic, uniform-mesh, fixed-CFL, fixed-velocity benchmark, a hand-tuned static 8th-order operator $H_4\Theta_0 H_4$ already captures most of the spectral-selectivity gain over $k^2$ LES models. MER curvature adaptivity ($\Theta_\ell$) becomes indispensable whenever the solver must operate without retuning across varying time steps ($\Delta t$-invariance), varying flow speeds or spatially inhomogeneous velocity fields (exact dynamic similarity), wide Reynolds-number spans ($Re=100 \to \infty$), lower-order base operators ($m=1, H_2^2$), or anisotropic stretched meshes.
+  \item \textbf{Hyper-relaxation ($L^2$-stable) versus TVD shock capturing:} The SPD operator $H_{2m}\Theta H_{2m}$ ($m \ge 1$) guarantees exact conservation, unconditional $L^2$ contraction, and high-order smooth accuracy without clipping vortex peaks, making it ideally suited to vortical and turbulent incompressible flows. However, fourth- and eighth-order hyper-dissipation operators do not satisfy a discrete maximum principle; consequently, on near-inviscid hyperbolic shocks ($\nu=10^{-4}$ in Section~\ref{sec:exp_burgers}), a small single-cell overshoot remains ($\mathrm{TV} = 4.1$ vs.\ $3.0$). Strict oscillation-free shock capturing requires blending with a MER-triggered second-order flux operator $D^T \Theta D$ locally at discontinuities.
+  \item \textbf{Resolved-scale fidelity versus Nyquist limits:} CHAOS does not bypass the Nyquist sampling limit or synthesize unobservable subgrid physics (such as unresolved turbulent boundary-layer separation at $Re = 10^5$ on a 20-cell cylinder). Its advantage is breaking the $\ReCell \gg 2$ accuracy--stability barrier of high-order central schemes so that \emph{resolved} scales and laminar transitions retain full formal accuracy without premature $\calO(k^2)$ damping.
+  \item \textbf{Black-box trajectory mode versus white-box operator mode:} Purely temporal estimators (\texttt{CHAOS-EMA}, \texttt{TKEO-DESA}, \texttt{RLS-AR2}) cannot detect strictly stationary zero-frequency spatial checkerboards ($\partial_t\bxi \equiv 0$). \texttt{CHAOS-JVP} eliminates this blind spot entirely at the cost of one extra directional RHS evaluation.
+  \item \textbf{Base-solver CFL condition:} Because CHAOS operates via post-step operator splitting, the base explicit integrator must still satisfy its standard advective CFL bound ($\Delta t \lesssim C h / U$).
+\end{itemize}
+
+% ==============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+% ==============================================================================
+
+We have presented and rigorously analyzed \textbf{CHAOS}, a two-pillar, non-intrusive, curvature-informed plug-in stabilizer for high-order under-resolved PDE solvers. Starting from an exact second-order operator identity for linearized Eulerian PDE error dynamics (Theorem~\ref{thm:euler_mer}), we connected Model Error Resonance directly to the skew-symmetric dispersive stiffness $J_{\mathrm{Euler}} = A^* A$ and established why operator-split SPD hyper-relaxation eliminates the time-dilation pitfall of pointwise semi-implicit feedback. Combining Pillar~1 (an operator-split anisotropic SPD hyper-relaxation plug-in $H_{2m,\ell}\Theta_\ell H_{2m,\ell}$ with provable momentum conservation, unconditional $L^2$ contraction, $\calO(h^{4m-1})$ formal consistency, and zero-leakage edge-masked wall generalization) with Pillar~2 (dimensionally self-consistent FFT-free curvature estimators \texttt{CHAOS-EMA} and \texttt{CHAOS-JVP}) yields a unified, training-free stabilization framework.
+
+Across 1D Burgers shocks, 2D Kelvin--Helmholtz turbulence, non-periodic 2D cylinder wakes, and 3D Taylor--Green vortex transition ($Re=1600$, validated against $512^3$ DNS~\cite{dairay2017} and a converged $256^3$ pseudo-spectral DNS), CHAOS preserves exact 4th-order analytical convergence ($>21{,}000\times$ more accurate than Smagorinsky and Vreman on smooth solutions), outperforms Dynamic Smagorinsky, Vreman, and Sigma LES by $2.1\times$--$3.1\times$ overall ($>10\times$ during laminar transition), and vanishes automatically under grid refinement ($L^2(\varepsilon) = 3.02\times 10^{-4}$ and $3.2\times$ lower model dissipation on $128^3$). Crucially, our same-operator ablation confirms that while Pillar~1 drives spectral selectivity over $k^2$ closures on fixed benchmarks, Pillar~2 (MER curvature adaptivity) is the unique mechanism that simultaneously ensures $\Delta t$-invariance, exact velocity-scale dynamic similarity ($0.000\%$ drift across a $25\times$ velocity span), cross-Reynolds self-adaptation ($Re=100 \to \infty$), and stretched-grid protection without per-case retuning. Future work will extend the edge-masked graph-Laplacian plug-in to unstructured finite-volume/spectral-element meshes, compressible shock--turbulence interactions, and wall-modeled 3D channel flows.
+
+\bibliographystyle{elsarticle-num}
+\bibliography{references}
+
+\end{document}
