@@ -3,7 +3,7 @@
 [![Paper](https://img.shields.io/badge/Paper-PDF-b31b1b.svg)](paper/main.pdf)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0%20(MIT%20%2B%20No%20Claude)-blue.svg)](LICENSE)
 
-> **Research snapshot (December 2026).** This repository releases the current CHAOS manuscript and the original experiment scripts behind its figures. It is intended mainly to share the idea and make the experiments inspectable. A clean, reusable plug-in package is not part of this snapshot.
+> **Research snapshot (December 2026).** This repository releases the current CHAOS manuscript and the original experiment scripts behind its figures. It is intended mainly to share the idea and make the experiments inspectable. A clean, reusable plug-in package is not part of this snapshot. The manuscript is a research preprint and has not been peer-reviewed.
 
 **CHAOS** (*Curvature-informed Holonomy-Adaptive Optimal Suppressor*) is a non-intrusive, post-step *plug-in* stabilizer for high-order, non-dissipative central discretizations of nonlinear advection-dominated PDEs. It targets the regime in which the cell Reynolds number is large and unresolved dispersive modes otherwise ring, alias, or thermalize.
 
